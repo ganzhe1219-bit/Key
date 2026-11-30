@@ -42,12 +42,11 @@
 
   <div id="loading">連線資料庫中，請稍候...</div>
 
-  <!-- 【新增】註冊綁定畫面 -->
+  <!-- 註冊綁定畫面 -->
   <div id="register-section" class="section">
-    <label style="color:#e74c3c; font-weight:bold; font-size:14px;">⚠️ 系統查無您的身分，請先完成綁定</label>
+    <label style="color:#e74c3c; font-weight:bold;">⚠️ 系統查無您的身分，請先完成綁定</label>
     <select id="regDistrict">
       <option value="五股區">五股區</option>
-      <!-- 若有跨區需求可在此補上其他區隊 -->
     </select>
     <input type="text" id="regName" placeholder="請輸入真實姓名">
     <button class="btn-submit" onclick="registerUser()">送出綁定</button>
@@ -74,23 +73,7 @@
   const GAS_URL = "https://script.google.com/macros/s/AKfycby0p7hexUWaJ0QfmNcaYbTZEoHWLRXFBM0ouIQoae21xq3Cjvfi5sU0SAl6NSplOeVf/exec"; 
   const LIFF_ID = "2011658008-KBNlpzVl"; 
   
-  // 完整車輛清單 (94台)
-  const vehicleList = [
-    "025-BX", "026-BX", "029-BY", "042-R5", "067-TH", "095-VK", "120-VK", "128-BY", "1457-L2", 
-    "193-BX", "195-BX", "201-BX", "225-UY", "247-BX", "272-BY", "286-BY", "295-R6", "363-BY", 
-    "4021-T2", "4022-T2", "412-VK", "422-UM", "4427-YM", "4428-YM", "4433-YM", "447-R5", "4721-K9", 
-    "4723-K9", "477-BX", "5502-G3", "620-UY", "6390-VL", "649-SL", "650-SL", "653-BX", "655-BX", 
-    "677-BX", "678-BX", "7435-A5", "7436-A5", "7492-YL", "822-TW", "8F-9247", "9080-RH", "9081-RH", 
-    "912-R7", "AAC-298", "AAC-791", "AKT-2278", "ALA-1091", "ALA-6913", "APG-9263", "APK-9072", 
-    "AXC-1712", "AXC-1715", "BBN-0971", "BBN-0972", "BEN-7251", "BTB-2892", "BTB-2893", "BZY-8173", 
-    "KEC-0719", "KEC-0723", "KED-0815", "KEE-1110", "KEG-2050", "KEG-2815", "KEG-2911", "KEJ-3529", 
-    "KEJ-3697", "KEJ-6282", "KEL-3996", "KEP-7116", "KEQ-0239", "KEQ-0250", "KEQ-0251", "KEQ-0252", 
-    "KEU-3230", "KEU-5026", "KEU-5231", "KEU-5237", "KEU-5567", "KEU-5569", "KEU-5573", "KEU-6101", 
-    "KEV-8665", "KEX-0776","KEX-0129",
-    "堆高機53", "堆高機61", "挖土機719", "鏟裝機55", "鏟裝機56", "鏟裝機60", "鏟裝機62"
-  ];
-  
-  let userProfile = { uid: "", name: "", district: "" }; // 姓名與區隊將由 GAS 名冊回傳覆蓋
+  let userProfile = { uid: "", name: "", district: "" };
   let timerInterval = null;
   let activeKeysData = [];
 
@@ -121,27 +104,25 @@
     .then(data => {
       document.getElementById('loading').style.display = 'none';
       
-      // 判斷是否已綁定
       if (!data.isRegistered) {
         document.getElementById('register-section').style.display = 'block';
         document.getElementById('greeting').innerText = "未綁定身分";
         return;
       }
 
-      // 已綁定，寫入真實姓名與區隊
       userProfile.name = data.userName;
       userProfile.district = data.district;
       document.getElementById('greeting').innerText = `${userProfile.district} ${userProfile.name}，您好`;
       
       document.getElementById('main-content').style.display = 'block';
       
-      renderVehicleOptions(data.borrowedVehicles);
-      renderMyKeys(data.myKeys);
+      // 改由 GAS 傳來的試算表車輛名冊動態渲染
+      renderVehicleOptions(data.vehicleList || [], data.borrowedVehicles || []);
+      renderMyKeys(data.myKeys || []);
     })
     .catch(err => Swal.fire('錯誤', '網路連線異常，請重試', 'error'));
   }
 
-  // 註冊綁定功能
   function registerUser() {
     const name = document.getElementById('regName').value.trim();
     const district = document.getElementById('regDistrict').value;
@@ -165,10 +146,13 @@
     });
   }
 
-  // 渲染車號下拉選單 (被借走的車顯示「誰」借走，這個誰就是真實姓名)
-  function renderVehicleOptions(borrowedList) {
+  // 渲染車號下拉選單（含自動預選上次借用車號）
+  function renderVehicleOptions(vehicleList, borrowedList) {
     const select = document.getElementById('vehicleSelect');
+    const lastVehicle = localStorage.getItem("lastVehicleNo");
     select.innerHTML = '<option value="">-- 請選擇車號 --</option>';
+
+    let isLastVehicleAvailable = false;
 
     vehicleList.forEach(vehicleNo => {
       const borrowedInfo = borrowedList.find(v => v.vehicleNo === vehicleNo);
@@ -176,14 +160,21 @@
       option.value = vehicleNo;
       
       if (borrowedInfo) {
-        // 反灰提示，並顯示借用人的真實姓名
         option.text = `${vehicleNo} (已被 ${borrowedInfo.borrower} 取用)`;
         option.disabled = true;
       } else {
         option.text = vehicleNo;
+        if (vehicleNo === lastVehicle) {
+          isLastVehicleAvailable = true;
+        }
       }
       select.appendChild(option);
     });
+
+    // 若上次借的車目前沒被借走，自動預選
+    if (isLastVehicleAvailable) {
+      select.value = lastVehicle;
+    }
   }
 
   function renderMyKeys(myKeys) {
@@ -192,7 +183,7 @@
     const container = document.getElementById('myKeysContainer');
     
     if (myKeys.length === 0) {
-      container.innerHTML = '<div style="text-align:center; color:#999; padding:20px;">您目前沒有借用鑰匙</div>';
+      container.innerHTML = '<div style="text-align:center; color:#999; font-size:18px; padding:20px;">您目前沒有借用鑰匙</div>';
       return;
     }
 
@@ -228,6 +219,7 @@
     .then(res => res.json())
     .then(data => {
       if (data.success) {
+        localStorage.setItem("lastVehicleNo", vehicleNo); // 記住這次借的車號
         Swal.fire('成功', data.message, 'success').then(() => checkStatus());
       } else {
         Swal.fire('失敗', data.message, 'error');
@@ -241,7 +233,8 @@
       text: "請確認已將鑰匙放回櫃內",
       icon: 'question',
       showCancelButton: true,
-      confirmButtonText: '確定歸還'
+      confirmButtonText: '確定歸還',
+      cancelButtonText: '取消'
     }).then((result) => {
       if (result.isConfirmed) {
         Swal.fire({ title: '處理中...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
