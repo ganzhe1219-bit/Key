@@ -27,6 +27,8 @@
     .key-time { font-size: 16px; font-weight: bold; color: #0056b3; margin-top: 6px; }
     .btn-return-small { background-color: #ff4d4d; color: white; border: none; padding: 14px 20px; border-radius: 8px; font-size: 19px; font-weight: bold; width: auto; min-width: 84px; margin: 0; cursor: pointer; flex-shrink: 0; }
     #loading { text-align: center; color: #555; font-size: 20px; font-weight: bold; margin-top: 24px; }
+    .sync-hint { text-align: center; color: #888; font-size: 13px; margin-top: 8px; min-height: 18px; }
+    .btn-refresh-cache { width: 100%; margin-top: 18px; padding: 10px; background: transparent; color: #7f8c8d; border: 1px dashed #bdc3c7; border-radius: 8px; font-size: 14px; cursor: pointer; min-height: auto; }
 
     /* 放大 SweetAlert2 彈出視窗的字體與按鈕 */
     .swal2-title { font-size: 24px !important; }
@@ -61,11 +63,16 @@
         <option value="">-- 請選擇車號 --</option>
       </select>
       <button class="btn-borrow" onclick="borrowKey()">確定取用</button>
+      <div class="sync-hint" id="syncHint"></div>
     </div>
 
     <!-- 下半部：目前借用的鑰匙清單 -->
     <div class="my-keys-title">我目前借用的鑰匙 (<span id="keyCount">0</span>把)</div>
     <div id="myKeysContainer"></div>
+
+    <button type="button" class="btn-refresh-cache" onclick="clearKeyLocalCache()">
+      🔄 調隊或有新車號？點此重新載入最新資料
+    </button>
   </div>
 </div>
 
@@ -77,23 +84,86 @@
   let timerInterval = null;
   let activeKeysData = [];
 
+  // ==========================================
+  // 鑰匙系統專用 localStorage 快取工具（不與其他表單衝突）
+  // ==========================================
+  function getCachedKeyStatus(uid) {
+    try {
+      const raw = localStorage.getItem("KEY_STATUS_WG_" + uid);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+
+  function setCachedKeyStatus(uid, data) {
+    try {
+      localStorage.setItem("KEY_STATUS_WG_" + uid, JSON.stringify(data));
+    } catch (e) {}
+  }
+
+  window.clearKeyLocalCache = function() {
+    Swal.fire({
+      title: '重新載入最新資料？',
+      text: '系統將清除手機暫存的個人區隊與車號清單，並重新向伺服器同步。',
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#0056b3',
+      cancelButtonColor: '#95a5a6',
+      confirmButtonText: '確定更新',
+      cancelButtonText: '取消'
+    }).then((result) => {
+      if (result.isConfirmed) {
+        if (userProfile.uid) {
+          localStorage.removeItem("KEY_STATUS_WG_" + userProfile.uid);
+        }
+        location.reload();
+      }
+    });
+  };
+
   window.onload = function() {
     liff.init({ liffId: LIFF_ID }).then(() => {
       if (!liff.isLoggedIn()) { liff.login(); } 
       else {
         liff.getProfile().then(profile => {
           userProfile.uid = profile.userId;
-          checkStatus();
+          // 1. 先嘗試從手機快取秒開畫面
+          const cached = getCachedKeyStatus(userProfile.uid);
+          if (cached && cached.isRegistered) {
+            renderDashboard(cached);
+            document.getElementById('syncHint').innerText = "🔄 背景同步最新借用狀態中...";
+            // 2. 背景靜默向 GAS 更新最新借還狀態
+            checkStatus(true);
+          } else {
+            checkStatus(false);
+          }
         });
       }
     });
   };
 
-  function checkStatus() {
-    document.getElementById('loading').style.display = 'block';
-    document.getElementById('main-content').style.display = 'none';
+  function renderDashboard(data) {
+    document.getElementById('loading').style.display = 'none';
     document.getElementById('register-section').style.display = 'none';
     clearInterval(timerInterval);
+
+    userProfile.name = data.userName;
+    userProfile.district = data.district;
+    document.getElementById('greeting').innerText = `${userProfile.district} ${userProfile.name}，您好`;
+    document.getElementById('main-content').style.display = 'block';
+
+    // 保留使用者剛剛可能正在選的車號，避免背景更新時下拉選單跳回預設
+    const currentSelected = document.getElementById('vehicleSelect').value;
+    renderVehicleOptions(data.vehicleList || [], data.borrowedVehicles || [], currentSelected);
+    renderMyKeys(data.myKeys || []);
+  }
+
+  function checkStatus(isSilent) {
+    if (!isSilent) {
+      document.getElementById('loading').style.display = 'block';
+      document.getElementById('main-content').style.display = 'none';
+      document.getElementById('register-section').style.display = 'none';
+      clearInterval(timerInterval);
+    }
 
     fetch(GAS_URL, {
       method: "POST",
@@ -103,24 +173,23 @@
     .then(response => response.json())
     .then(data => {
       document.getElementById('loading').style.display = 'none';
+      document.getElementById('syncHint').innerText = "";
       
       if (!data.isRegistered) {
+        localStorage.removeItem("KEY_STATUS_WG_" + userProfile.uid);
+        document.getElementById('main-content').style.display = 'none';
         document.getElementById('register-section').style.display = 'block';
         document.getElementById('greeting').innerText = "未綁定身分";
         return;
       }
 
-      userProfile.name = data.userName;
-      userProfile.district = data.district;
-      document.getElementById('greeting').innerText = `${userProfile.district} ${userProfile.name}，您好`;
-      
-      document.getElementById('main-content').style.display = 'block';
-      
-      // 改由 GAS 傳來的試算表車輛名冊動態渲染
-      renderVehicleOptions(data.vehicleList || [], data.borrowedVehicles || []);
-      renderMyKeys(data.myKeys || []);
+      setCachedKeyStatus(userProfile.uid, data);
+      renderDashboard(data);
     })
-    .catch(err => Swal.fire('錯誤', '網路連線異常，請重試', 'error'));
+    .catch(err => {
+      document.getElementById('syncHint').innerText = "⚠️ 無法同步最新狀態，目前顯示暫存資料";
+      if (!isSilent) Swal.fire('錯誤', '網路連線異常，請重試', 'error');
+    });
   }
 
   function registerUser() {
@@ -139,7 +208,7 @@
     .then(res => res.json())
     .then(data => {
       if (data.success) {
-        Swal.fire('成功', data.message, 'success').then(() => checkStatus());
+        Swal.fire('成功', data.message, 'success').then(() => checkStatus(false));
       } else {
         Swal.fire('失敗', data.message, 'error');
       }
@@ -147,7 +216,7 @@
   }
 
   // 渲染車號下拉選單（含自動預選上次借用車號）
-  function renderVehicleOptions(vehicleList, borrowedList) {
+  function renderVehicleOptions(vehicleList, borrowedList, preserveValue) {
     const select = document.getElementById('vehicleSelect');
     const lastVehicle = localStorage.getItem("lastVehicleNo");
     select.innerHTML = '<option value="">-- 請選擇車號 --</option>';
@@ -171,7 +240,14 @@
       select.appendChild(option);
     });
 
-    // 若上次借的車目前沒被借走，自動預選
+    // 優先保留背景同步前正在選的車號，否則自動預選上次借用的車號
+    if (preserveValue) {
+      const targetOpt = Array.from(select.options).find(opt => opt.value === preserveValue && !opt.disabled);
+      if (targetOpt) {
+        select.value = preserveValue;
+        return;
+      }
+    }
     if (isLastVehicleAvailable) {
       select.value = lastVehicle;
     }
@@ -219,8 +295,8 @@
     .then(res => res.json())
     .then(data => {
       if (data.success) {
-        localStorage.setItem("lastVehicleNo", vehicleNo); // 記住這次借的車號
-        Swal.fire('成功', data.message, 'success').then(() => checkStatus());
+        localStorage.setItem("lastVehicleNo", vehicleNo);
+        Swal.fire('成功', data.message, 'success').then(() => checkStatus(false));
       } else {
         Swal.fire('失敗', data.message, 'error');
       }
@@ -246,7 +322,7 @@
         .then(res => res.json())
         .then(data => {
           if (data.success) {
-            Swal.fire('成功', data.message, 'success').then(() => checkStatus());
+            Swal.fire('成功', data.message, 'success').then(() => checkStatus(false));
           } else {
             Swal.fire('失敗', data.message, 'error');
           }
