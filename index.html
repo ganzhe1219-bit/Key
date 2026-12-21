@@ -296,7 +296,11 @@
     .then(data => {
       if (data.success) {
         localStorage.setItem("lastVehicleNo", vehicleNo);
-        Swal.fire('成功', data.message, 'success').then(() => checkStatus(false));
+        // 清除舊快取，給 Google 試算表 1.2 秒存檔時間後再重新同步
+        localStorage.removeItem("KEY_STATUS_WG_" + userProfile.uid);
+        Swal.fire('成功', data.message, 'success').then(() => {
+          setTimeout(() => checkStatus(false), 1200);
+        });
       } else {
         Swal.fire('失敗', data.message, 'error');
       }
@@ -322,7 +326,16 @@
         .then(res => res.json())
         .then(data => {
           if (data.success) {
-            Swal.fire('成功', data.message, 'success').then(() => checkStatus(false));
+            // 1. 立刻從畫面與快取移除這把鑰匙，不等後端重抓
+            activeKeysData = activeKeysData.filter(k => k.rowIndex !== rowIndex);
+            renderMyKeys(activeKeysData);
+            localStorage.removeItem("KEY_STATUS_WG_" + userProfile.uid);
+
+            // 2. 延遲 1.5 秒再背景靜默同步最新車號選單
+            Swal.fire('成功', data.message, 'success').then(() => {
+              document.getElementById('syncHint').innerText = "🔄 同步最新狀態中...";
+              setTimeout(() => checkStatus(true), 1500);
+            });
           } else {
             Swal.fire('失敗', data.message, 'error');
           }
